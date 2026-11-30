@@ -9,10 +9,11 @@ import { useVaultSession } from '../store/vaultSession'
 import { useSettings } from '../store/settings'
 import { blankTitle, moveToZone } from '../lib/addTitle'
 import { MAX_STILLS, fetchStills, hasApiKey, searchTitles } from '../lib/tmdb'
+import { filterExistingLocalStills, pruneStills } from '../lib/stills'
 import type { MediaKind, TitleItem, WatchStatus } from '../types'
 import { STATUS_LABEL, STATUS_ORDER, newId } from '../types'
 import Icon from '../components/Icon'
-import { StillsEditor } from '../components/Stills'
+import { StillsEditor, parseStillUrls } from '../components/Stills'
 import {
   Button,
   Field,
@@ -43,6 +44,7 @@ export default function AddItem() {
   const [genreText, setGenreText] = useState('')
   const [tagText, setTagText] = useState('')
   const [stills, setStills] = useState<string[]>([])
+  const [stillsDraft, setStillsDraft] = useState('')
   const [stillsBusy, setStillsBusy] = useState(false)
   const [saving, setSaving] = useState(false)
   const [loaded, setLoaded] = useState(!editing)
@@ -61,6 +63,7 @@ export default function AddItem() {
       setTagText((t.tags ?? []).join('、'))
       setRemoteUrl(t.posterRemote ?? '')
       setStills(t.stills ?? [])
+      setStillsDraft('')
       setLoaded(true)
     })
   }, [zone, id])
@@ -149,6 +152,13 @@ export default function AddItem() {
         blob = await fetchRemoteImage(remoteUrl.trim())
         if (!blob) toast('远程封面获取失败，已忽略', 'bad')
       }
+      // 网址输入框里可能还有没点「添加网址」的草稿，保存时一并写入
+      const pendingUrls = parseStillUrls(stillsDraft)
+      const merged = Array.from(new Set([...stills, ...pendingUrls])).slice(0, MAX_STILLS)
+      const validStills = await filterExistingLocalStills(saveZone, merged)
+      if (validStills.length < merged.length) {
+        toast(`有 ${merged.length - validStills.length} 张本地剧照在目标区域不存在，已跳过`, 'bad')
+      }
       const now = new Date().toISOString()
       const item: TitleItem = {
         ...draft,
@@ -159,7 +169,7 @@ export default function AddItem() {
         tags: tagText.split(/[、,，\s]+/).map((s) => s.replace(/^#/, '').trim()).filter(Boolean),
         posterRemote: remoteUrl.trim() || undefined,
         hasLocalPoster: Boolean(blob) || Boolean(remoteUrl.trim()) || draft.hasLocalPoster,
-        stills: stills.length ? stills : undefined,
+        stills: validStills.length ? validStills : undefined,
         progress: kind === 'tv' ? draft.progress : undefined,
         createdAt: draft.createdAt || now,
         updatedAt: now,
@@ -173,6 +183,8 @@ export default function AddItem() {
         navigate(`/title/${saveZone}/${moved.id}`, { replace: true })
       } else {
         await zoneStore(saveZone).getState().upsert(item, blob ?? undefined)
+        // 清掉这次编辑中被移除的本地剧照，别让 blob 留在库里
+        void pruneStills(saveZone, item.id, validStills)
         toast(editing ? '已保存修改' : saveZone === 'vault' ? '已添加到隐私保险箱' : '已添加', 'good')
         navigate(`/title/${saveZone}/${item.id}`, { replace: true })
       }
@@ -435,8 +447,12 @@ export default function AddItem() {
       {/* ---------------------------------------------------------- 剧照 */}
       <Section title="剧照" className="mb-5">
         <StillsEditor
+          zone={saveZone}
+          titleId={draft.id}
           stills={stills}
           onChange={setStills}
+          draft={stillsDraft}
+          onDraftChange={setStillsDraft}
           onFetchFromTmdb={onFetchStills}
           fetching={stillsBusy}
         />

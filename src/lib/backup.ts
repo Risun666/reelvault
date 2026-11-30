@@ -1,4 +1,5 @@
 import { type Zone, getPosterBlob, listCollections, listTitles, putCollection, putPoster, putTitles } from './db'
+import { stillStoreKey } from './stills'
 import { blobToDataUrl, dataUrlToBlob } from './image'
 import { deriveVaultKey, encryptJson, decryptJson, randomBytes, toB64 } from './crypto'
 import { Capacitor } from '@capacitor/core'
@@ -9,7 +10,11 @@ import type { Collection, TitleItem } from '../types'
 export const BACKUP_APP = 'reelvault'
 export const BACKUP_VERSION = 2
 
-type ExportTitle = TitleItem & { posterData?: string }
+type ExportTitle = TitleItem & {
+  posterData?: string
+  /** 本地剧照的二进制（key 为 posters 表里的 key），远程剧照只存网址不用带 */
+  stillBlobs?: Record<string, string>
+}
 
 export interface BackupFile {
   app: typeof BACKUP_APP
@@ -33,7 +38,22 @@ async function collect(zone: Zone, posters: boolean): Promise<ExportTitle[]> {
   const out: ExportTitle[] = []
   for (const t of titles) {
     const blob = await getPosterBlob(zone, t.id)
-    out.push(blob ? { ...t, posterData: await blobToDataUrl(blob) } : t)
+    const stillBlobs: Record<string, string> = {}
+    for (const entry of t.stills ?? []) {
+      const key = stillStoreKey(entry)
+      if (!key) continue
+      try {
+        const sb = await getPosterBlob(zone, key)
+        if (sb) stillBlobs[key] = await blobToDataUrl(sb)
+      } catch {
+        /* 单张剧照读失败忽略 */
+      }
+    }
+    out.push({
+      ...t,
+      ...(blob ? { posterData: await blobToDataUrl(blob) } : {}),
+      ...(Object.keys(stillBlobs).length ? { stillBlobs } : {})
+    })
   }
   return out
 }
@@ -166,7 +186,7 @@ async function ingest(zone: Zone, rows: ExportTitle[]): Promise<{ added: number;
   const items: TitleItem[] = []
 
   for (const row of rows) {
-    const { posterData, ...rest } = row
+    const { posterData, stillBlobs, ...rest } = row
     const item: TitleItem = {
       ...rest,
       tags: rest.tags ?? [],
@@ -179,6 +199,15 @@ async function ingest(zone: Zone, rows: ExportTitle[]): Promise<{ added: number;
         posters++
       } catch {
         /* 封面损坏忽略 */
+      }
+    }
+    if (stillBlobs) {
+      for (const [key, data] of Object.entries(stillBlobs)) {
+        try {
+          await putPoster(zone, key, dataUrlToBlob(data))
+        } catch {
+          /* 单张剧照损坏忽略 */
+        }
       }
     }
     items.push(item)

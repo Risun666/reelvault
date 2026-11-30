@@ -4,6 +4,7 @@ import type { SettingsShape } from '../store/settings'
 import type { MediaKind, TitleItem, WatchStatus } from '../types'
 import { newId } from '../types'
 import { getPosterBlob, type Zone } from './db'
+import { copyLocalStills, isLocalStill } from './stills'
 import { zoneStore } from '../store/zone'
 import { useCollections } from '../store/collections'
 
@@ -97,6 +98,12 @@ export async function moveToZone(
 ): Promise<TitleItem> {
   const poster = posterBlob ?? (src.hasLocalPoster ? (await getPosterBlob(srcZone, src.id)) ?? null : null)
   const moved = await duplicateToZone(src, dstZone, poster)
+  // 本地剧照的 key 里带着 titleId，换区之后必须重新落一份并改写条目
+  if (src.stills?.some(isLocalStill)) {
+    const entries = await copyLocalStills(srcZone, dstZone, moved.id, src.stills)
+    moved.stills = entries.length ? entries : undefined
+    await zoneStore(dstZone).getState().patch(moved.id, { stills: moved.stills })
+  }
   await useCollections.getState().removeTitleEverywhere(src.id, srcZone)
   await zoneStore(srcZone).getState().remove(src.id)
   return moved

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import clsx from 'clsx'
 import { zoneStore } from '../store/zone'
 import { useSettings } from '../store/settings'
@@ -11,6 +11,7 @@ import { genreFacets, genreKeysOf, genreLabel } from '../lib/genres'
 import Poster from '../components/Poster'
 import Icon from '../components/Icon'
 import PeopleGrid from '../components/PeopleGrid'
+import RandomPick from '../components/RandomPick'
 import Shelf3D from '../components/Shelf3D'
 import { Button, Chip, EmptyState, Segmented, Skeleton } from '../components/ui'
 
@@ -51,6 +52,7 @@ export default function LibraryView({
   const ready = store((s) => s.ready)
   const settings = useSettings()
   const theme = useTheme()
+  const navigate = useNavigate()
 
   const [q, setQ] = useState('')
   const [status, setStatus] = useState<WatchStatus | 'all'>('all')
@@ -60,6 +62,7 @@ export default function LibraryView({
   const [sort, setSort] = useState<SortKey>('updated')
   const [showFilter, setShowFilter] = useState(false)
   const [tab, setTab] = useState<'titles' | 'people'>('titles')
+  const [randomOpen, setRandomOpen] = useState(false)
 
   const tags = useMemo(() => {
     const set = new Set<string>()
@@ -305,7 +308,17 @@ export default function LibraryView({
           )}
 
           {/* ------------------------------------------------------ 状态筛选 */}
-          <div className="no-scrollbar -mx-4 mb-3 flex gap-2 overflow-x-auto px-4 pb-1">
+          <div className="no-scrollbar -mx-4 mb-3 flex items-center gap-2 overflow-x-auto px-4 pb-1">
+            {filtered.length >= 2 && (
+              <button
+                type="button"
+                onClick={() => setRandomOpen(true)}
+                className="flex shrink-0 items-center gap-1.5 rounded-full border border-reel/35 bg-reel-soft px-3 py-1.5 text-caption font-semibold text-reel-dark transition-colors ease-standard duration-2 hover:border-reel/55"
+              >
+                <Icon name="dice" size={14} weight={1.9} />
+                抽一部
+              </button>
+            )}
             {STATUS_TABS.map((s) => (
               <Chip key={s.value} active={status === s.value} onClick={() => setStatus(s.value)}>
                 {s.label}
@@ -372,6 +385,18 @@ export default function LibraryView({
           )}
         </>
       )}
+
+      <RandomPick
+        zone={zone}
+        items={filtered}
+        open={randomOpen}
+        scopeLabel={`${status === 'all' ? '全部' : STATUS_LABEL[status]} · ${filtered.length} 部候选`}
+        onClose={() => setRandomOpen(false)}
+        onOpenTitle={(it) => {
+          setRandomOpen(false)
+          navigate(`/title/${zone}/${it.id}`)
+        }}
+      />
     </div>
   )
 }

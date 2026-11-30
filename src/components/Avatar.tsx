@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 import clsx from 'clsx'
-import { avatarUrl, type Zone } from '../lib/db'
+import { avatarUrl, cachedAvatarUrl, type Zone } from '../lib/db'
 import type { Person } from '../types'
 
-/** 头像：本地上传优先 → 远程地址 → 文字首字兜底 */
+/** 头像：本地上传优先 → 远程地址 → 文字首字兜底（本地图启动时已批量预热，首帧即出） */
 export default function Avatar({
   zone,
   person,
@@ -15,12 +15,17 @@ export default function Avatar({
   className?: string
   textClass?: string
 }) {
-  const [local, setLocal] = useState<string | null>(null)
+  const [local, setLocal] = useState<string | null>(() => cachedAvatarUrl(zone, person.id))
   const [remoteFailed, setRemoteFailed] = useState(false)
 
   useEffect(() => {
     let alive = true
     setRemoteFailed(false)
+    const hit = cachedAvatarUrl(zone, person.id)
+    if (hit) {
+      setLocal(hit)
+      return
+    }
     void avatarUrl(zone, person.id).then((url) => {
       if (alive) setLocal(url)
     })

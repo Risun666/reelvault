@@ -8,6 +8,7 @@ import { useCollections } from './store/collections'
 import { useSettings } from './store/settings'
 import { initTheme } from './store/theme'
 import { autoTune } from './lib/tmdb'
+import { backfillPosters } from './lib/posterWarm'
 import { isAndroid, setPrivacyTaskLabel, setVaultSecure } from './lib/native'
 import ToastHost from './components/Toast'
 import BottomNav from './components/BottomNav'
@@ -33,6 +34,12 @@ export default function App() {
     void useVaultSession.getState().init()
     void useCollections.getState().refreshPublic()
     void libraryPeople.getState().refresh()
+    // 列表出来后再空闲补缓存，别和首屏抢 IO
+    const idle =
+      typeof window.requestIdleCallback === 'function'
+        ? window.requestIdleCallback
+        : (fn: () => void) => window.setTimeout(fn, 1600)
+    idle(() => void backfillPosters('library'))
   }, [])
 
   // 启动时挑一次最快的接口节点与可用的图片域名（最多每天一次）

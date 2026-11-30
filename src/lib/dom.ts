@@ -14,6 +14,19 @@ export function pickImage(): Promise<File | null> {
   })
 }
 
+/** 选多张图片（剧照批量导入） */
+export function pickImages(): Promise<File[]> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = 'image/*'
+    input.multiple = true
+    input.onchange = () => resolve(Array.from(input.files ?? []))
+    input.oncancel = () => resolve([])
+    input.click()
+  })
+}
+
 export function pickJson(): Promise<File | null> {
   return new Promise((resolve) => {
     const input = document.createElement('input')

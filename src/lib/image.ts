@@ -1,5 +1,8 @@
 /** 封面处理：本地压缩、远程抓取 */
 
+import { Capacitor, CapacitorHttp } from '@capacitor/core'
+import { fallbackImageUrl } from './tmdb'
+
 const MAX_EDGE = 720
 const QUALITY = 0.82
 
@@ -48,13 +51,74 @@ async function loadBitmap(input: Blob): Promise<ImageBitmap | HTMLImageElement> 
 }
 
 /** 抓取远程海报，失败返回 null（离线或被 CORS 拦截时静默降级） */
-export async function fetchRemoteImage(url: string | undefined): Promise<Blob | null> {
+export async function fetchRemoteImage(
+  url: string | undefined,
+  maxEdge = MAX_EDGE
+): Promise<Blob | null> {
   if (!url) return null
+  // 主域名抓不到就换官方另一组图片域名再试一次
+  const candidates = [url]
+  const alt = fallbackImageUrl(url)
+  if (alt && alt !== url) candidates.push(alt)
+
+  for (const target of candidates) {
+    const blob = await fetchOnce(target, maxEdge)
+    if (blob) return blob
+  }
+  return null
+}
+
+async function fetchOnce(url: string, maxEdge: number): Promise<Blob | null> {
+  // 1) 原生环境走 CapacitorHttp：由原生层发请求，不受 WebView 的 CORS 限制，
+  //    这也是「封面在 App 里始终缓存不下来、每次启动都重新下载」的根因修复。
+  const native = await nativeGetImage(url)
+  if (native) return safeCompress(native, maxEdge)
+
+  // 2) 网页 / 原生失败时退回普通 fetch
   try {
-    const res = await fetch(url, { mode: 'cors' })
+    const res = await fetch(url, { mode: 'cors', cache: 'force-cache' })
     if (!res.ok) return null
     const raw = await res.blob()
-    return await compressImage(raw)
+    if (!raw.type.startsWith('image/')) return null
+    return safeCompress(raw, maxEdge)
+  } catch {
+    return null
+  }
+}
+
+async function safeCompress(blob: Blob, maxEdge: number): Promise<Blob | null> {
+  try {
+    return await compressImage(blob, maxEdge)
+  } catch {
+    return blob
+  }
+}
+
+function base64ToBlob(b64: string, mime: string): Blob {
+  const body = b64.includes(',') ? b64.slice(b64.indexOf(',') + 1) : b64
+  const bin = atob(body)
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  return new Blob([bytes], { type: mime })
+}
+
+async function nativeGetImage(url: string): Promise<Blob | null> {
+  if (!Capacitor.isNativePlatform()) return null
+  try {
+    const res = await CapacitorHttp.get({
+      url,
+      responseType: 'blob',
+      connectTimeout: 8000,
+      readTimeout: 15000
+    })
+    if (res.status < 200 || res.status >= 300) return null
+    const header = (res.headers?.['content-type'] ?? res.headers?.['Content-Type'] ?? '') as string
+    const mime = header.split(';')[0].trim() || 'image/jpeg'
+    if (!mime.startsWith('image/')) return null
+    const data = res.data as unknown
+    if (typeof data === 'string') return base64ToBlob(data, mime)
+    if (data instanceof Blob) return data
+    return null
   } catch {
     return null
   }

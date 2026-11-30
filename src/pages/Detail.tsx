@@ -74,14 +74,15 @@ export default function Detail() {
     if (zone === 'vault') void useVaultSession.getState().touch()
   }, [zone])
 
-  // 老版本入库的影片没有剧照：有 TMDB ID 时自动补拉一次并写回本区记录
+  // 老版本入库的影片没有剧照字段（undefined）：有 TMDB ID 时自动补拉一次并写回本区记录。
+  // 拉到空结果也会写回空数组，避免每次打开详情都重复请求。
   useEffect(() => {
     const current = item
-    if (!current?.tmdbId || (current.stills?.length ?? 0) > 0 || !hasApiKey(settings)) return
+    if (!current?.tmdbId || current.stills !== undefined || !hasApiKey(settings)) return
     let alive = true
     void fetchStills(settings, current.tmdbId, current.kind)
       .then((urls) => {
-        if (!alive || !urls.length) return
+        if (!alive) return
         void zoneStore(zone).getState().patch(current.id, { stills: urls })
         setItem((prev) => (prev ? { ...prev, stills: urls } : prev))
       })
@@ -89,7 +90,7 @@ export default function Detail() {
     return () => {
       alive = false
     }
-  }, [item?.id, item?.tmdbId, item?.kind, item?.stills?.length, zone, settings])
+  }, [item?.id, item?.tmdbId, item?.kind, item?.stills, zone, settings])
 
   const save = async (patch: Partial<TitleItem>) => {
     if (!item) return
@@ -485,7 +486,7 @@ export default function Detail() {
             )}
 
             {/* -------------------------------------------------------- 剧照 */}
-            {(stills.length > 0 || item.tmdbId) && (
+            {(stills.length > 0 || item.tmdbId || item.source === 'manual') && (
               <Section
                 title="剧照"
                 action={
@@ -495,18 +496,30 @@ export default function Detail() {
                       disabled={stillsBusy}
                       className="min-h-touch rounded-lg px-2 text-label font-medium text-reel-dark active:opacity-60 disabled:opacity-40"
                     >
-                      {stillsBusy ? '获取中…' : '刷新'}
+                      {stillsBusy ? '获取中…' : '从 TMDB 刷新'}
                     </button>
-                  ) : undefined
+                  ) : (
+                    <Link
+                      to={`/edit/${zone}/${item.id}`}
+                      className="flex min-h-touch items-center rounded-lg px-2 text-label font-medium text-reel-dark active:opacity-60"
+                    >
+                      添加
+                    </Link>
+                  )
                 }
               >
                 {stills.length > 0 ? (
-                  <StillsStrip urls={stills} onOpen={setStillsIndex} />
+                  <StillsStrip zone={zone} entries={stills} onOpen={setStillsIndex} />
                 ) : (
-                  <div className="flex items-center gap-2 rounded-xl border border-paper-line bg-paper-sunken px-3.5 py-3 text-caption text-ink-faint">
+                  <Link
+                    to={`/edit/${zone}/${item.id}`}
+                    className="pressable flex items-center gap-2 rounded-xl border border-dashed border-paper-lineStrong bg-paper-sunken px-3.5 py-3 text-caption text-ink-faint"
+                  >
                     <Icon name="image" size={16} />
-                    {stillsBusy ? '正在从 TMDB 获取剧照…' : '暂无剧照，点右上角「刷新」从 TMDB 获取'}
-                  </div>
+                    {stillsBusy
+                      ? '正在从 TMDB 获取剧照…'
+                      : '还没有剧照，点这里添加手机图片或网页图片网址'}
+                  </Link>
                 )}
               </Section>
             )}
@@ -706,7 +719,7 @@ export default function Detail() {
         </div>
       </Sheet>
 
-      <StillsViewer urls={stills} index={stillsIndex} onClose={() => setStillsIndex(null)} />
+      <StillsViewer zone={zone} entries={stills} index={stillsIndex} onClose={() => setStillsIndex(null)} />
 
       <Confirm
         open={confirmDelete}

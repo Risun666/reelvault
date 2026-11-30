@@ -42,6 +42,7 @@ export type IconName =
   | 'mail'
   | 'user'
   | 'palette'
+  | 'dice'
 
 const PATHS: Record<IconName, string> = {
   home: 'M3 10.5 12 3l9 7.5V21a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z',
@@ -79,13 +80,14 @@ const PATHS: Record<IconName, string> = {
   mail: 'M3 5h18a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Zm1.7 2L12 12.3 19.3 7H4.7Z',
   user: 'M12 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8Zm0 10c4.42 0 8 2.24 8 5v1H4v-1c0-2.76 3.58-5 8-5Z',
   palette:
-    'M12 3a9 9 0 1 0 0 18h1.3a1.9 1.9 0 0 0 .45-3.74l-.62-.15a1.4 1.4 0 0 1 .3-2.76h2.2A4.4 4.4 0 0 0 20 10.1 6.9 6.9 0 0 0 12 3ZM8.2 9.2h.01M6.6 12.6h.01M9.6 15.4h.01'
+    'M12 3a9 9 0 1 0 0 18h1.3a1.9 1.9 0 0 0 .45-3.74l-.62-.15a1.4 1.4 0 0 1 .3-2.76h2.2A4.4 4.4 0 0 0 20 10.1 6.9 6.9 0 0 0 12 3ZM8.2 9.2h.01M6.6 12.6h.01M9.6 15.4h.01',
+  dice: 'M7 3.5h10A3.5 3.5 0 0 1 20.5 7v10a3.5 3.5 0 0 1-3.5 3.5H7A3.5 3.5 0 0 1 3.5 17V7A3.5 3.5 0 0 1 7 3.5ZM8.2 8.2m-.6 0a.6.6 0 1 0 1.2 0a.6.6 0 1 0-1.2 0M15.2 8.2m-.6 0a.6.6 0 1 0 1.2 0a.6.6 0 1 0-1.2 0M11.7 12m-.6 0a.6.6 0 1 0 1.2 0a.6.6 0 1 0-1.2 0M8.2 15.8m-.6 0a.6.6 0 1 0 1.2 0a.6.6 0 1 0-1.2 0M15.2 15.8m-.6 0a.6.6 0 1 0 1.2 0a.6.6 0 1 0-1.2 0'
 }
 
 const STROKE_ONLY: IconName[] = [
   'home', 'chart', 'plus', 'search', 'close', 'check', 'trash', 'edit', 'download', 'upload',
   'chevronLeft', 'chevronRight', 'film', 'tv', 'filter', 'grid', 'list', 'shelf', 'calendar', 'clock',
-  'image', 'tag', 'eyeOff', 'refresh', 'share', 'star', 'mail', 'user', 'palette'
+  'image', 'tag', 'eyeOff', 'refresh', 'share', 'star', 'mail', 'user', 'palette', 'dice'
 ]
 
 export default function Icon({ name, className = '', size = 22, weight }: Props) {

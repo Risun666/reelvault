@@ -1,28 +1,71 @@
 import { useEffect, useState } from 'react'
+import clsx from 'clsx'
 import { fallbackImageUrl, MAX_STILLS } from '../lib/tmdb'
+import { addLocalStills, isLocalStill, resolveStillSrc } from '../lib/stills'
+import { pickImages } from '../lib/dom'
+import type { Zone } from '../lib/db'
 import Icon from './Icon'
 import { Button, IconButton, Sheet, textareaCls } from './ui'
 import { toast } from './Toast'
 
+/** 从一段文本里挑出 http(s) 图片网址 */
+export function parseStillUrls(text: string): string[] {
+  return text
+    .split(/[\s,，、]+/)
+    .map((s) => s.trim())
+    .filter((s) => /^https?:\/\//i.test(s))
+}
+
 /**
- * 单张剧照：优先直连，失败后换另一组 TMDB 官方图片域名重试一次，
- * 仍失败则退回占位（手动填写的非 TMDB 网址加载不出来也不会破版）。
+ * 单张剧照：`local:` 条目走本地区 posters 表（objectURL），
+ * 其余按网址直连；TMDB 域名失败时换另一组官方域名重试，仍失败给占位。
  */
-export function StillImage({ src, alt, className }: { src: string; alt?: string; className?: string }) {
-  const [url, setUrl] = useState(src)
+export function StillImage({
+  zone,
+  entry,
+  alt,
+  className
+}: {
+  zone: Zone
+  entry: string
+  alt?: string
+  className?: string
+}) {
+  const [url, setUrl] = useState<string | null>(() =>
+    isLocalStill(entry) ? null : entry
+  )
   const [dead, setDead] = useState(false)
 
   useEffect(() => {
-    setUrl(src)
+    let alive = true
     setDead(false)
-  }, [src])
+    if (!isLocalStill(entry)) {
+      setUrl(entry)
+      return
+    }
+    setUrl(null)
+    void resolveStillSrc(zone, entry).then((src) => {
+      if (!alive) return
+      if (src) setUrl(src)
+      else setDead(true)
+    })
+    return () => {
+      alive = false
+    }
+  }, [zone, entry])
 
   if (dead) {
     return (
-      <div className={`flex items-center justify-center bg-paper-sunken text-ink-faint ${className ?? ''}`}>
+      <div
+        className={clsx('flex items-center justify-center bg-paper-sunken text-ink-faint', className)}
+      >
         <Icon name="image" size={22} />
       </div>
     )
+  }
+
+  if (!url) {
+    return <div className={clsx('skeleton bg-paper-sunken', className)} />
   }
 
   return (
@@ -33,7 +76,8 @@ export function StillImage({ src, alt, className }: { src: string; alt?: string;
       decoding="async"
       className={className}
       onError={() => {
-        const next = fallbackImageUrl(src)
+        // 仅 TMDB 官方域名做换域名重试，用户自己填的网址不瞎改
+        const next = fallbackImageUrl(url)
         if (next && next !== url) setUrl(next)
         else setDead(true)
       }}
@@ -42,10 +86,18 @@ export function StillImage({ src, alt, className }: { src: string; alt?: string;
 }
 
 /** 详情页用的横向剧照长廊 */
-export function StillsStrip({ urls, onOpen }: { urls: string[]; onOpen: (index: number) => void }) {
+export function StillsStrip({
+  zone,
+  entries,
+  onOpen
+}: {
+  zone: Zone
+  entries: string[]
+  onOpen: (index: number) => void
+}) {
   return (
-    <div className="-mx-4 flex snap-x gap-2.5 overflow-x-auto px-4 pb-1">
-      {urls.map((u, i) => (
+    <div className="no-scrollbar -mx-4 flex snap-x gap-2.5 overflow-x-auto px-4 pb-1">
+      {entries.map((u, i) => (
         <button
           key={`${u}-${i}`}
           type="button"
@@ -54,7 +106,7 @@ export function StillsStrip({ urls, onOpen }: { urls: string[]; onOpen: (index: 
           className="pressable animate-staggerIn w-[220px] shrink-0 snap-start overflow-hidden rounded-xl border border-paper-line bg-paper-sunken shadow-e1"
           style={{ animationDelay: `${Math.min(i, 10) * 28}ms` }}
         >
-          <StillImage src={u} alt={`剧照 ${i + 1}`} className="aspect-video w-full object-cover" />
+          <StillImage zone={zone} entry={u} alt={`剧照 ${i + 1}`} className="aspect-video w-full object-cover" />
         </button>
       ))}
     </div>
@@ -63,11 +115,13 @@ export function StillsStrip({ urls, onOpen }: { urls: string[]; onOpen: (index: 
 
 /** 点开缩略图后的大图查看器（底部抽屉 + 前后翻页） */
 export function StillsViewer({
-  urls,
+  zone,
+  entries,
   index,
   onClose
 }: {
-  urls: string[]
+  zone: Zone
+  entries: string[]
   index: number | null
   onClose: () => void
 }) {
@@ -77,7 +131,7 @@ export function StillsViewer({
     if (index != null) setCurrent(index)
   }, [index])
 
-  const total = urls.length
+  const total = entries.length
   const open = index != null && total > 0
   const safeCurrent = total > 0 ? Math.min(Math.max(current, 0), total - 1) : 0
   const go = (delta: number) => setCurrent((c) => (c + delta + total) % total)
@@ -102,8 +156,9 @@ export function StillsViewer({
     >
       {open && (
         <StillImage
-          key={urls[safeCurrent]}
-          src={urls[safeCurrent]}
+          key={entries[safeCurrent]}
+          zone={zone}
+          entry={entries[safeCurrent]}
           alt={`剧照 ${safeCurrent + 1}`}
           className="max-h-[68vh] w-full rounded-xl border border-paper-line bg-paper-sunken object-contain"
         />
@@ -112,75 +167,160 @@ export function StillsViewer({
   )
 }
 
-/** 手动添加 / 编辑页用的剧照编辑器：网址录入 + TMDB 补充 + 缩略图管理 */
+/**
+ * 手动添加 / 编辑页的剧照编辑器。
+ * 两种来源：手机本地图片（压缩后存进本地库）与网页图片网址。
+ *
+ * 网址输入框的草稿由父组件持有（`draft` / `onDraftChange`），
+ * 保存时父组件会把草稿一并写入，避免「粘贴了网址没点添加就保存 → 剧照丢失」。
+ */
 export function StillsEditor({
+  zone,
+  titleId,
   stills,
   onChange,
+  draft,
+  onDraftChange,
   onFetchFromTmdb,
   fetching
 }: {
+  zone: Zone
+  titleId: string
   stills: string[]
   onChange: (next: string[]) => void
+  draft: string
+  onDraftChange: (next: string) => void
   onFetchFromTmdb?: () => void | Promise<void>
   fetching?: boolean
 }) {
-  const [draft, setDraft] = useState('')
+  const [busy, setBusy] = useState(false)
 
-  const addUrls = () => {
-    const urls = draft
-      .split(/[\s,，、]+/)
-      .map((s) => s.trim())
-      .filter((s) => /^https?:\/\//i.test(s))
+  const commitDraft = (raw = draft) => {
+    const urls = parseStillUrls(raw)
     if (!urls.length) {
       toast('请粘贴以 http 开头的图片网址', 'bad')
-      return
+      return false
     }
-    onChange(Array.from(new Set([...stills, ...urls])).slice(0, MAX_STILLS))
-    setDraft('')
+    const next = Array.from(new Set([...stills, ...urls])).slice(0, MAX_STILLS)
+    if (next.length === stills.length) {
+      onDraftChange('')
+      return true
+    }
+    onChange(next)
+    onDraftChange('')
+    return true
   }
+
+  const onPickLocal = async () => {
+    const files = await pickImages()
+    if (!files.length) return
+    setBusy(true)
+    try {
+      const entries = await addLocalStills(zone, titleId, files)
+      if (!entries.length) {
+        toast('图片读取失败，换一张试试', 'bad')
+        return
+      }
+      const next = [...stills, ...entries].slice(0, MAX_STILLS)
+      onChange(next)
+      toast(
+        next.length < stills.length + entries.length
+          ? `已添加 ${entries.length} 张（超出 ${MAX_STILLS} 张上限，多余的忽略了）`
+          : `已添加 ${entries.length} 张本地剧照`,
+        'good'
+      )
+    } catch {
+      toast('添加本地图片失败', 'bad')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const localCount = stills.filter(isLocalStill).length
+  const remoteCount = stills.length - localCount
 
   return (
     <>
-      <textarea
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        rows={2}
-        placeholder="粘贴剧照图片网址，多个用换行或逗号分隔"
-        className={textareaCls}
-      />
-      <div className="mt-2 flex gap-2">
-        <Button variant="outline" className="flex-1" disabled={!draft.trim()} onClick={addUrls}>
-          添加网址
+      <div className="flex gap-2">
+        <Button variant="tonal" className="flex-1" loading={busy} onClick={() => void onPickLocal()}>
+          <Icon name="image" size={15} /> 本地图片
         </Button>
         {onFetchFromTmdb && (
-          <Button variant="tonal" className="flex-1" loading={fetching} onClick={() => void onFetchFromTmdb()}>
-            <Icon name="image" size={15} /> 从 TMDB 获取
+          <Button
+            variant="outline"
+            className="flex-1"
+            loading={fetching}
+            onClick={() => void onFetchFromTmdb()}
+          >
+            <Icon name="download" size={15} /> 从 TMDB 获取
           </Button>
         )}
       </div>
 
-      {stills.length > 0 ? (
-        <div className="mt-3 grid grid-cols-3 gap-2">
-          {stills.map((u, i) => (
-            <div
-              key={`${u}-${i}`}
-              className="animate-staggerIn relative overflow-hidden rounded-lg border border-paper-line bg-paper-sunken"
-              style={{ animationDelay: `${Math.min(i, 10) * 28}ms` }}
-            >
-              <StillImage src={u} alt={`剧照 ${i + 1}`} className="aspect-video w-full object-cover" />
-              <IconButton
-                icon="close"
-                label={`移除剧照 ${i + 1}`}
-                size={44}
-                className="absolute right-0.5 top-0.5 rounded-full border-paper-line bg-paper-card/90 text-danger shadow-e1"
-                onClick={() => onChange(stills.filter((_, j) => j !== i))}
-              />
-            </div>
-          ))}
+      <div className="mt-3">
+        <textarea
+          value={draft}
+          onChange={(e) => onDraftChange(e.target.value)}
+          onPaste={(e) => {
+            // 粘贴即入库：之前必须手动点「添加网址」，忘了点就会静默丢掉。
+            // 注意不要在 onBlur 里提交——失焦时插入缩略图会把下方按钮挤走，
+            // 指针按下与抬起落在不同位置，保存那一下就被浏览器吞掉了。
+            const text = e.clipboardData?.getData('text') ?? ''
+            const urls = parseStillUrls(text)
+            if (!urls.length) return
+            e.preventDefault()
+            commitDraft(draft ? `${draft} ${text}` : text)
+          }}
+          rows={2}
+          placeholder="或粘贴网页图片网址，多个用换行、空格或逗号分隔（粘贴后自动添加）"
+          className={textareaCls}
+        />
+        <div className="mt-2 flex gap-2">
+          <Button
+            variant="outline"
+            className="flex-1"
+            disabled={!draft.trim()}
+            onClick={() => commitDraft()}
+          >
+            添加网址
+          </Button>
         </div>
+      </div>
+
+      {stills.length > 0 ? (
+        <>
+          <div className="mt-3 grid grid-cols-3 gap-2">
+            {stills.map((u, i) => (
+              <div
+                key={`${u}-${i}`}
+                className="animate-staggerIn relative overflow-hidden rounded-lg border border-paper-line bg-paper-sunken"
+                style={{ animationDelay: `${Math.min(i, 10) * 28}ms` }}
+              >
+                <StillImage zone={zone} entry={u} alt={`剧照 ${i + 1}`} className="aspect-video w-full object-cover" />
+                {isLocalStill(u) && (
+                  <span className="pointer-events-none absolute left-1 top-1 rounded-full bg-paper-card/92 px-1.5 py-0.5 text-micro font-medium text-ink-soft shadow-e1">
+                    本地
+                  </span>
+                )}
+                <IconButton
+                  icon="close"
+                  label={`移除剧照 ${i + 1}`}
+                  size={44}
+                  className="absolute right-0.5 top-0.5 rounded-full border-paper-line bg-paper-card/90 text-danger shadow-e1"
+                  onClick={() => onChange(stills.filter((_, j) => j !== i))}
+                />
+              </div>
+            ))}
+          </div>
+          <p className="mt-2 text-caption text-ink-faint">
+            共 {stills.length} 张（本地 {localCount} · 网页 {remoteCount}），最多 {MAX_STILLS} 张。
+            网页图片需要联网才能显示，本地图片离线也能看。
+          </p>
+        </>
       ) : (
         <p className="mt-2.5 text-caption leading-relaxed text-ink-faint">
-          暂无剧照。可以粘贴图片网址，或按片名从 TMDB 自动补充（最多 {MAX_STILLS} 张）。剧照为远程图片，需联网加载。
+          暂无剧照。可以从手机相册选图片（压缩后存进本地库，离线可看），也可以粘贴网页图片网址，
+          或按片名从 TMDB 自动补充（最多 {MAX_STILLS} 张）。
         </p>
       )}
     </>

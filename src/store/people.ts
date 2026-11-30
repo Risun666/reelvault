@@ -1,6 +1,7 @@
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 import {
   listPeople,
+  primeAvatarCache,
   putPerson,
   putAvatar,
   removeAvatar,
@@ -36,7 +37,8 @@ function createPeopleStore(zone: Zone): PeopleStore {
     ready: false,
 
     async refresh() {
-      const items = await listPeople(zone)
+      // 头像同样先批量预热，避免演员墙逐张 await 事务
+      const [items] = await Promise.all([listPeople(zone), primeAvatarCache(zone)])
       set({ items, ready: true })
     },
 

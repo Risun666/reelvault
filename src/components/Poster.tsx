@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import clsx from 'clsx'
-import { posterUrl, type Zone } from '../lib/db'
+import { cachedPosterUrl, posterUrl, type Zone } from '../lib/db'
 import { fallbackImageUrl } from '../lib/tmdb'
 import type { TitleItem } from '../types'
 
@@ -11,12 +11,19 @@ interface Props {
   rounded?: string
 }
 
-/** 海报：本地缓存优先 -> TMDB 远程兜底 -> 文字占位 */
+/**
+ * 海报：本地缓存优先 -> TMDB 远程兜底 -> 文字占位。
+ *
+ * 本地图在应用启动时已被 `primePosterCache` 批量读进内存，这里**同步**命中缓存，
+ * 首帧直接出图：既不会闪骨架，也不用再等一次 IndexedDB 往返。
+ */
 export default function Poster({ zone, item, className, rounded = 'rounded-xl' }: Props) {
-  const [local, setLocal] = useState<string | null | undefined>(undefined)
+  const [local, setLocal] = useState<string | null | undefined>(() =>
+    item.hasLocalPoster ? (cachedPosterUrl(zone, item.id) ?? undefined) : null
+  )
   const [alt, setAlt] = useState<string | null>(null)
   const [dead, setDead] = useState(false)
-  const [loaded, setLoaded] = useState(false)
+  const [loaded, setLoaded] = useState(() => Boolean(item.hasLocalPoster && cachedPosterUrl(zone, item.id)))
 
   // 换片或换远程地址时重置降级状态
   useEffect(() => {
@@ -29,6 +36,12 @@ export default function Poster({ zone, item, className, rounded = 'rounded-xl' }
     let alive = true
     if (!item.hasLocalPoster) {
       setLocal(null)
+      return
+    }
+    const hit = cachedPosterUrl(zone, item.id)
+    if (hit) {
+      setLocal(hit)
+      setLoaded(true)
       return
     }
     posterUrl(zone, item.id)
@@ -71,8 +84,11 @@ export default function Poster({ zone, item, className, rounded = 'rounded-xl' }
               setLoaded(true)
             }}
             className={clsx(
-              'h-full w-full object-cover transition-opacity ease-standard duration-4',
-              loaded ? 'opacity-100' : 'opacity-0'
+              'h-full w-full object-cover ease-standard',
+              // 本地缓存命中时不做淡入，避免每次进列表都「灰一下」
+              loaded || local
+                ? 'opacity-100'
+                : 'opacity-0 transition-opacity duration-4'
             )}
           />
         </>
