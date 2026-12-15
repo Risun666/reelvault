@@ -1,5 +1,16 @@
-import { type Zone, getPosterBlob, listCollections, listTitles, putCollection, putPoster, putTitles } from './db'
-import { stillStoreKey } from './stills'
+import {
+  type Zone,
+  getPosterBlob,
+  listCollections,
+  listTitles,
+  putCollection,
+  putPoster,
+  putTitles,
+  removeCollection,
+  removePoster,
+  removeTitle
+} from './db'
+import { pruneStills, stillStoreKey } from './stills'
 import { blobToDataUrl, dataUrlToBlob } from './image'
 import { deriveVaultKey, encryptJson, decryptJson, randomBytes, toB64 } from './crypto'
 import { Capacitor } from '@capacitor/core'
@@ -218,6 +229,80 @@ async function ingest(zone: Zone, rows: ExportTitle[]): Promise<{ added: number;
   return { added, updated, posters }
 }
 
+/* ------------------------------------------------------------------ *
+ * 导入撤销：导入前在内存里留一份完整快照（含封面 / 本地剧照 / 片单），
+ * 导入后如果发现不对，可以一键恢复到导入前的状态。快照只在本次会话有效。
+ * ------------------------------------------------------------------ */
+
+let importSnapshot: BackupFile | null = null
+
+/** 当前会话是否有可撤销的导入 */
+export function canUndoImport(): boolean {
+  return importSnapshot !== null
+}
+
+/** 把整个库恢复成快照里的样子 */
+async function restoreZone(zone: Zone, rows: ExportTitle[], cols: Collection[]): Promise<void> {
+  const wanted = new Map(rows.map((r) => [r.id, r]))
+  // 1) 删掉快照里没有的条目（导入新增的），连它们的本地剧照一起清掉
+  for (const t of await listTitles(zone)) {
+    if (wanted.has(t.id)) continue
+    await removeTitle(zone, t.id)
+    await pruneStills(zone, t.id, [])
+  }
+  // 2) 写回快照里的条目（记录 + 封面 + 本地剧照），并清理不属于快照的本地剧照
+  for (const row of rows) {
+    const { posterData, stillBlobs, ...rest } = row
+    const item: TitleItem = {
+      ...rest,
+      tags: rest.tags ?? [],
+      hasLocalPoster: Boolean(posterData)
+    }
+    if (posterData) {
+      try {
+        await putPoster(zone, item.id, dataUrlToBlob(posterData))
+      } catch {
+        item.hasLocalPoster = false
+      }
+    } else {
+      await removePoster(zone, item.id)
+    }
+    if (stillBlobs) {
+      for (const [key, data] of Object.entries(stillBlobs)) {
+        try {
+          await putPoster(zone, key, dataUrlToBlob(data))
+        } catch {
+          /* 单张损坏忽略 */
+        }
+      }
+    }
+    await putTitles(zone, [item])
+    await pruneStills(zone, item.id, item.stills ?? [])
+  }
+  // 3) 片单：删掉不在快照里的，写回快照里的
+  for (const c of await listCollections()) {
+    if (c.zone === zone && !cols.some((x) => x.id === c.id)) await removeCollection(c.id)
+  }
+  for (const c of cols) await putCollection({ ...c, zone })
+}
+
+/** 恢复导入前的状态；返回恢复出来的条目数，没有快照时返回 null */
+export async function undoLastImport(): Promise<{ library: number; vault: number } | null> {
+  const snap = importSnapshot
+  if (!snap) return null
+  importSnapshot = null
+  await restoreZone('library', snap.library ?? [], snap.collections ?? [])
+  let vault = 0
+  const v = snap.vault as
+    | { encrypted?: boolean; titles?: ExportTitle[]; collections?: Collection[] }
+    | undefined
+  if (v && !v.encrypted) {
+    await restoreZone('vault', v.titles ?? [], v.collections ?? [])
+    vault = (v.titles ?? []).length
+  }
+  return { library: (snap.library ?? []).length, vault }
+}
+
 export async function importBackup(raw: string, pinForVault?: string): Promise<ImportResult> {
   let data: BackupFile
   try {
@@ -227,6 +312,29 @@ export async function importBackup(raw: string, pinForVault?: string): Promise<I
   }
   if (data.app !== BACKUP_APP) throw new Error('这不是影匣的备份文件')
   if (!Array.isArray(data.library)) throw new Error('备份内容不完整')
+
+  // 导入前留一份快照用于撤销；快照生成失败不阻断导入（只是失去撤销能力）
+  try {
+    const allCollections = await listCollections()
+    const snap: BackupFile = {
+      app: BACKUP_APP,
+      version: BACKUP_VERSION,
+      exportedAt: new Date().toISOString(),
+      options: { posters: true, vault: data.vault ? 'plain' : 'none' },
+      library: await collect('library', true),
+      collections: allCollections.filter((c) => c.zone !== 'vault')
+    }
+    if (data.vault) {
+      snap.vault = {
+        encrypted: false,
+        titles: await collect('vault', true),
+        collections: allCollections.filter((c) => c.zone === 'vault')
+      }
+    }
+    importSnapshot = snap
+  } catch {
+    importSnapshot = null
+  }
 
   const lib = await ingest('library', data.library)
   const result: ImportResult = { ...lib, collections: 0 }

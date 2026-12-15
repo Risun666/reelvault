@@ -7,10 +7,14 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
+import android.provider.MediaStore;
+import android.util.Base64;
 import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
@@ -26,6 +30,9 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.util.Iterator;
 
 /**
  * 影匣专用原生能力：
@@ -167,11 +174,105 @@ public class ReelVaultPlugin extends Plugin {
         .setDestinationInExternalFilesDir(ctx, Environment.DIRECTORY_DOWNLOADS, "reelvault-update.apk")
         .setAllowedOverMetered(true)
         .setAllowedOverRoaming(true);
+    // 蓝奏云等直链绑定 UA，必须把解析时用的请求头带给系统下载器
+    JSObject headers = call.getObject("headers", null);
+    if (headers != null) {
+      Iterator<String> keys = headers.keys();
+      while (keys.hasNext()) {
+        String key = keys.next();
+        String value = headers.getString(key, null);
+        if (key != null && value != null) req.addRequestHeader(key, value);
+      }
+    }
     downloadId = dm.enqueue(req);
     call.resolve(new JSObject());
     emitProgress("downloading", 0, "已加入系统下载队列");
 
     startPolling(ctx, dm);
+  }
+
+  // ---------- 保存封面 / 剧照到相册 ----------
+
+  @PluginMethod
+  public void saveImage(PluginCall call) {
+    String base64 = call.getString("base64");
+    String fileName = call.getString("fileName", "reelvault.jpg");
+    String mime = call.getString("mime", "image/jpeg");
+    if (base64 == null || base64.isEmpty()) {
+      call.reject("缺少图片数据");
+      return;
+    }
+    if (mime == null || mime.isEmpty() || !mime.startsWith("image/")) mime = "image/jpeg";
+    // 兼容前端误传 dataURL 前缀
+    if (base64.startsWith("data:")) {
+      int comma = base64.indexOf(',');
+      if (comma > 0) base64 = base64.substring(comma + 1);
+    }
+    byte[] bytes;
+    try {
+      bytes = Base64.decode(base64, Base64.DEFAULT);
+    } catch (Exception e) {
+      call.reject("图片数据无效");
+      return;
+    }
+    if (fileName == null || fileName.trim().isEmpty()) {
+      fileName = "reelvault-" + System.currentTimeMillis() + ".jpg";
+    }
+    // 只保留文件名本身，防止路径穿越
+    fileName = fileName.replace("/", "_").replace("\\", "_");
+    Context ctx = getContext();
+    try {
+      Uri saved;
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        // Android 10+：写进公共相册 Pictures/影匣，不需要存储权限
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Images.Media.DISPLAY_NAME, fileName);
+        values.put(MediaStore.Images.Media.MIME_TYPE, mime);
+        values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/影匣");
+        values.put(MediaStore.Images.Media.IS_PENDING, 1);
+        saved = ctx.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+        if (saved == null) {
+          call.reject("无法写入相册");
+          return;
+        }
+        OutputStream os = ctx.getContentResolver().openOutputStream(saved);
+        if (os == null) {
+          call.reject("无法写入相册");
+          return;
+        }
+        try {
+          os.write(bytes);
+          os.flush();
+        } finally {
+          os.close();
+        }
+        values.clear();
+        values.put(MediaStore.Images.Media.IS_PENDING, 0);
+        ctx.getContentResolver().update(saved, values, null, null);
+      } else {
+        // 旧系统：写入应用专属图片目录并通知媒体库扫描
+        File dir = new File(ctx.getExternalFilesDir(Environment.DIRECTORY_PICTURES), "影匣");
+        if (!dir.exists() && !dir.mkdirs()) {
+          call.reject("无法创建保存目录");
+          return;
+        }
+        File out = new File(dir, fileName);
+        FileOutputStream fos = new FileOutputStream(out);
+        try {
+          fos.write(bytes);
+          fos.flush();
+        } finally {
+          fos.close();
+        }
+        MediaScannerConnection.scanFile(ctx, new String[]{out.getAbsolutePath()}, new String[]{mime}, null);
+        saved = Uri.fromFile(out);
+      }
+      JSObject ret = new JSObject();
+      ret.put("uri", saved.toString());
+      call.resolve(ret);
+    } catch (Exception e) {
+      call.reject("保存失败：" + e.getMessage());
+    }
   }
 
   private void startPolling(Context ctx, DownloadManager dm) {

@@ -7,7 +7,17 @@ import { useVaultSession } from '../store/vaultSession'
 import { useCollections } from '../store/collections'
 import { clearZone } from '../lib/db'
 import { pickJson } from '../lib/dom'
-import { buildBackup, downloadCsv, downloadJson, importBackup, type SaveResult } from '../lib/backup'
+import {
+  buildBackup,
+  canUndoImport,
+  downloadCsv,
+  downloadJson,
+  importBackup,
+  undoLastImport,
+  type SaveResult
+} from '../lib/backup'
+import { markBackupDone } from '../lib/backupReminder'
+import { libraryPeople, vaultPeople } from '../store/people'
 import Icon from '../components/Icon'
 import { Button, Confirm, Field, Segmented, Sheet, inputCls } from '../components/ui'
 import { toast } from '../components/Toast'
@@ -51,6 +61,9 @@ export default function Settings() {
 
   const [confirmClearLib, setConfirmClearLib] = useState(false)
   const [confirmClearVault, setConfirmClearVault] = useState(false)
+  const [canUndo, setCanUndo] = useState(() => canUndoImport())
+  const [confirmUndo, setConfirmUndo] = useState(false)
+  const [undoing, setUndoing] = useState(false)
 
   const [taps, setTaps] = useState(0)
   const tapTimer = useRef<number | undefined>(undefined)
@@ -110,6 +123,8 @@ export default function Settings() {
       // 只保留数字后取前 12 位 = YYYYMMDDHHmm（避免出现中括号字符类被误当成 Tailwind 候选）
       const stamp = new Date().toISOString().replace(/\D/g, '').slice(0, 12)
       const save = await downloadJson(backup, `reelvault-backup-${stamp}.json`)
+      // 记下这次备份：首页的「该备份了」提醒据此消失
+      if (save.mode !== 'cancelled') markBackupDone(library.length)
       setExportSheet(false)
       setExportPin('')
       toastSaved(save)
@@ -128,8 +143,11 @@ export default function Settings() {
       await useLibraryStore.getState().refresh()
       await useVaultStore.getState().refresh()
       await useCollections.getState().refreshPublic()
+      await libraryPeople.getState().refresh()
+      if (useVaultSession.getState().active) await vaultPeople.getState().refresh()
       setPendingBackup(null)
       setImportPin('')
+      setCanUndo(canUndoImport())
       toast(
         `导入完成：新增 ${res.added} · 更新 ${res.updated} · 片单 ${res.collections}${
           res.vault ? ` · 隐私区 +${res.vault.added}` : ''
@@ -138,6 +156,8 @@ export default function Settings() {
       )
     } catch (e) {
       const msg = e instanceof Error ? e.message : '导入失败'
+      // 公开片库可能已经导入成功，这时的快照依然可以撤销
+      setCanUndo(canUndoImport())
       if (msg.includes('PIN') || msg.includes('解密')) {
         setPendingBackup(await file.text())
         toast('请输入备份的隐私区 PIN', 'bad')
@@ -150,6 +170,29 @@ export default function Settings() {
   }
 
   const [pendingImportName, setPendingImportName] = useState('')
+
+  const doUndo = async () => {
+    if (undoing) return
+    setUndoing(true)
+    try {
+      const res = await undoLastImport()
+      await useLibraryStore.getState().refresh()
+      await useVaultStore.getState().refresh()
+      await useCollections.getState().refreshPublic()
+      await libraryPeople.getState().refresh()
+      if (useVaultSession.getState().active) await vaultPeople.getState().refresh()
+      setCanUndo(false)
+      setConfirmUndo(false)
+      toast(
+        res ? `已撤销本次导入，恢复到 ${res.library + res.vault} 部影片` : '没有可撤销的导入',
+        res ? 'good' : 'default'
+      )
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '撤销失败', 'bad')
+    } finally {
+      setUndoing(false)
+    }
+  }
 
   const onVersionTap = () => {
     if (!vaultSession.configured) return
@@ -368,6 +411,16 @@ export default function Settings() {
           >
             <Icon name="upload" size={16} /> 导入备份文件
           </Button>
+          {canUndo && (
+            <Button
+              variant="outline"
+              className="w-full"
+              disabled={undoing}
+              onClick={() => setConfirmUndo(true)}
+            >
+              <Icon name="refresh" size={16} /> 撤销本次导入
+            </Button>
+          )}
         </div>
         <p className="pb-2 pt-1 text-caption leading-relaxed text-ink-faint">
           备份是单个 JSON 文件，封面可内嵌；隐私区可选「不导出」或「AES 加密后导出」。App 内导出的文件保存在
@@ -534,6 +587,15 @@ export default function Settings() {
         </Field>
         <p className="text-caption leading-relaxed text-ink-faint">公开片库已经导入成功，这里只用于解开隐私区。</p>
       </Sheet>
+
+      <Confirm
+        open={confirmUndo}
+        title="撤销本次导入？"
+        desc="会把公开片库、隐私区和片单恢复到导入前的状态（含本地封面与剧照）。导入后新做的修改也会一并回退。"
+        confirmText={undoing ? '恢复中…' : '撤销导入'}
+        onCancel={() => setConfirmUndo(false)}
+        onConfirm={() => void doUndo()}
+      />
 
       <Confirm
         open={confirmClearLib}

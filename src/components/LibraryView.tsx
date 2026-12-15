@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import clsx from 'clsx'
 import { zoneStore } from '../store/zone'
 import { useSettings } from '../store/settings'
+import { useLibraryFilter, type LibraryFilterState, type LibraryTab } from '../store/libraryFilter'
 import { gapOf, useTheme } from '../store/theme'
 import type { Zone } from '../lib/db'
 import type { TitleItem, WatchStatus } from '../types'
@@ -12,6 +13,7 @@ import Poster from '../components/Poster'
 import Icon from '../components/Icon'
 import PeopleGrid from '../components/PeopleGrid'
 import RandomPick from '../components/RandomPick'
+import BackupReminder from '../components/BackupReminder'
 import Shelf3D from '../components/Shelf3D'
 import { Button, Chip, EmptyState, Segmented, Skeleton } from '../components/ui'
 
@@ -54,14 +56,15 @@ export default function LibraryView({
   const theme = useTheme()
   const navigate = useNavigate()
 
-  const [q, setQ] = useState('')
-  const [status, setStatus] = useState<WatchStatus | 'all'>('all')
-  const [kind, setKind] = useState<'all' | 'movie' | 'tv'>('all')
-  const [genre, setGenre] = useState<string | null>(null)
-  const [tag, setTag] = useState<string | null>(null)
-  const [sort, setSort] = useState<SortKey>('updated')
+  // 筛选条件统一存进 store：进详情页再返回不会丢
+  const filter = useLibraryFilter((s) => s.byZone[zone])
+  const patchFilter = useLibraryFilter((s) => s.patch)
+  const setFilter = useCallback(
+    (p: Partial<LibraryFilterState>) => patchFilter(zone, p),
+    [patchFilter, zone]
+  )
+  const { q, status, kind, genre, tag, sort, tab } = filter
   const [showFilter, setShowFilter] = useState(false)
-  const [tab, setTab] = useState<'titles' | 'people'>('titles')
   const [randomOpen, setRandomOpen] = useState(false)
 
   const tags = useMemo(() => {
@@ -72,6 +75,15 @@ export default function LibraryView({
 
   /** 题材清单：只列片库里真实存在的，按部数从多到少 */
   const genres = useMemo(() => genreFacets(items), [items])
+
+  // 片库变动后，若之前选中的题材/标签已不存在，自动清掉，避免一直筛出空列表
+  useEffect(() => {
+    if (!ready) return
+    const fix: Partial<LibraryFilterState> = {}
+    if (genre && !genres.some((g) => g.key === genre)) fix.genre = null
+    if (tag && !tags.includes(tag)) fix.tag = null
+    if (Object.keys(fix).length > 0) setFilter(fix)
+  }, [ready, genre, genres, tag, tags, setFilter])
 
   const filtered = useMemo(() => {
     const kw = q.trim().toLowerCase()
@@ -145,10 +157,12 @@ export default function LibraryView({
         </Link>
       </header>
 
+      {zone === 'library' && ready && items.length > 0 && <BackupReminder count={items.length} />}
+
       <div className="pb-3">
         <Segmented
           value={tab}
-          onChange={(v) => setTab(v as 'titles' | 'people')}
+          onChange={(v) => setFilter({ tab: v as LibraryTab })}
           options={[
             { value: 'titles', label: '影片' },
             { value: 'people', label: '演员' }
@@ -170,7 +184,7 @@ export default function LibraryView({
               />
               <input
                 value={q}
-                onChange={(e) => setQ(e.target.value)}
+                onChange={(e) => setFilter({ q: e.target.value })}
                 placeholder="搜索片名、演员、标签…"
                 className="h-11 w-full rounded-xl border border-paper-line bg-paper-card pl-10 pr-3 text-body-sm text-ink outline-none transition ease-standard duration-2 placeholder:text-ink-faint/85 hover:border-paper-lineStrong focus:border-reel focus:ring-2 focus:ring-reel/15"
               />
@@ -218,7 +232,7 @@ export default function LibraryView({
               </div>
               <div className="mb-4 flex flex-wrap gap-2">
                 {(['all', 'movie', 'tv'] as const).map((k) => (
-                  <Chip key={k} active={kind === k} onClick={() => setKind(k)}>
+                  <Chip key={k} active={kind === k} onClick={() => setFilter({ kind: k })}>
                     {k === 'all' ? '全部' : KIND_LABEL[k]}
                   </Chip>
                 ))}
@@ -229,7 +243,7 @@ export default function LibraryView({
                 {genre && (
                   <button
                     type="button"
-                    onClick={() => setGenre(null)}
+                    onClick={() => setFilter({ genre: null })}
                     className="text-micro font-medium text-reel-dark active:opacity-60"
                   >
                     清除「{genreLabel(genre)}」
@@ -238,14 +252,14 @@ export default function LibraryView({
               </div>
               {genres.length > 0 ? (
                 <div className="mb-4 flex flex-wrap gap-2">
-                  <Chip active={!genre} onClick={() => setGenre(null)}>
+                  <Chip active={!genre} onClick={() => setFilter({ genre: null })}>
                     全部
                   </Chip>
                   {genres.map((g) => (
                     <Chip
                       key={g.key}
                       active={genre === g.key}
-                      onClick={() => setGenre(genre === g.key ? null : g.key)}
+                      onClick={() => setFilter({ genre: genre === g.key ? null : g.key })}
                     >
                       {g.label}
                       <span
@@ -268,7 +282,7 @@ export default function LibraryView({
               <div className="mb-2 text-label font-semibold text-ink-faint">排序</div>
               <div className="mb-4 flex flex-wrap gap-2">
                 {SORTS.map((s) => (
-                  <Chip key={s.value} active={sort === s.value} onClick={() => setSort(s.value)}>
+                  <Chip key={s.value} active={sort === s.value} onClick={() => setFilter({ sort: s.value })}>
                     {s.label}
                   </Chip>
                 ))}
@@ -278,11 +292,11 @@ export default function LibraryView({
                 <>
                   <div className="mb-2 text-label font-semibold text-ink-faint">标签</div>
                   <div className="flex flex-wrap gap-2">
-                    <Chip active={!tag} onClick={() => setTag(null)}>
+                    <Chip active={!tag} onClick={() => setFilter({ tag: null })}>
                       全部
                     </Chip>
                     {tags.map((t) => (
-                      <Chip key={t} active={tag === t} onClick={() => setTag(t)} tone="reel">
+                      <Chip key={t} active={tag === t} onClick={() => setFilter({ tag: t })} tone="reel">
                         {t}
                       </Chip>
                     ))}
@@ -292,13 +306,9 @@ export default function LibraryView({
 
               {filtersOn && (
                 <button
-                  onClick={() => {
-                    setStatus('all')
-                    setKind('all')
-                    setGenre(null)
-                    setTag(null)
-                    setSort('updated')
-                  }}
+                  onClick={() =>
+                    setFilter({ status: 'all', kind: 'all', genre: null, tag: null, sort: 'updated' })
+                  }
                   className="mt-4 text-label font-medium text-reel-dark active:opacity-60"
                 >
                   重置筛选
@@ -320,7 +330,7 @@ export default function LibraryView({
               </button>
             )}
             {STATUS_TABS.map((s) => (
-              <Chip key={s.value} active={status === s.value} onClick={() => setStatus(s.value)}>
+              <Chip key={s.value} active={status === s.value} onClick={() => setFilter({ status: s.value })}>
                 {s.label}
               </Chip>
             ))}

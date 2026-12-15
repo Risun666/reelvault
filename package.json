@@ -1,7 +1,7 @@
 {
   "name": "reelvault",
   "private": true,
-  "version": "1.5.0",
+  "version": "1.6.2",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -13,7 +13,8 @@
     "jav:check": "node scripts/jav-smoke.mjs",
     "android:sync": "npm run build && cap sync android",
     "android:apk": "npm run android:sync && cd android && ./gradlew assembleDebug",
-    "harmony:sync": "npm run build && node scripts/sync-harmony.mjs"
+    "harmony:sync": "npm run build && node scripts/sync-harmony.mjs",
+    "test": "node tests/unit.mjs"
   },
   "dependencies": {
     "@capacitor/filesystem": "^6.0.4",

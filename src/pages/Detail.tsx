@@ -11,6 +11,7 @@ import { useVaultSession } from '../store/vaultSession'
 import { useCollections } from '../store/collections'
 import { watchedEpisodesOf, totalEpisodesOf, minutesOf, formatMinutes } from '../lib/stats'
 import { clearResultCache, fetchStills, hasApiKey } from '../lib/tmdb'
+import { savePosterImage } from '../lib/saveImage'
 import type { EpisodeProgress, TitleItem } from '../types'
 import { KIND_LABEL, STATUS_LABEL, STATUS_ORDER } from '../types'
 import Poster from '../components/Poster'
@@ -53,6 +54,7 @@ export default function Detail() {
   const [collectionDraft, setCollectionDraft] = useState('')
   const [stillsIndex, setStillsIndex] = useState<number | null>(null)
   const [stillsBusy, setStillsBusy] = useState(false)
+  const [savingPoster, setSavingPoster] = useState(false)
   const collections = useCollections()
 
   const accessible = zone !== 'vault' || vaultSession.active
@@ -129,6 +131,19 @@ export default function Detail() {
       toast('远程封面不可用，可手动上传', 'bad')
     } finally {
       setBusy(false)
+    }
+  }
+
+  const onSavePoster = async () => {
+    if (!item || savingPoster) return
+    setSavingPoster(true)
+    try {
+      const r = await savePosterImage(zone, item)
+      toast(r.where === 'album' ? `已保存到相册（${r.name}）` : `已开始下载（${r.name}）`, 'good')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '保存失败', 'bad')
+    } finally {
+      setSavingPoster(false)
     }
   }
 
@@ -359,10 +374,19 @@ export default function Detail() {
                   </div>
                 )}
 
-                <div className="mt-4 flex justify-center">
+                <div className="mt-4 flex flex-wrap justify-center gap-2">
                   <Button variant="tonal" onClick={() => setPosterSheet(true)}>
                     <Icon name="image" size={16} /> 更换封面
                   </Button>
+                  {(item.hasLocalPoster || item.posterRemote) && (
+                    <Button
+                      variant="outline"
+                      loading={savingPoster}
+                      onClick={() => void onSavePoster()}
+                    >
+                      <Icon name="download" size={16} /> 保存封面
+                    </Button>
+                  )}
                 </div>
               </div>
             </div>
@@ -509,7 +533,7 @@ export default function Detail() {
                 }
               >
                 {stills.length > 0 ? (
-                  <StillsStrip zone={zone} entries={stills} onOpen={setStillsIndex} />
+                  <StillsStrip zone={zone} entries={stills} onOpen={setStillsIndex} title={item.title} />
                 ) : (
                   <Link
                     to={`/edit/${zone}/${item.id}`}
@@ -632,6 +656,16 @@ export default function Detail() {
 
       <Sheet open={posterSheet} onClose={() => setPosterSheet(false)} title="封面">
         <div className="flex flex-col gap-2.5">
+          {(item.hasLocalPoster || item.posterRemote) && (
+            <Button
+              className="w-full"
+              disabled={savingPoster}
+              loading={savingPoster}
+              onClick={() => void onSavePoster()}
+            >
+              <Icon name="download" size={16} /> 保存封面到相册
+            </Button>
+          )}
           <Button className="w-full" variant="outline" disabled={busy} onClick={() => void onPickPoster()}>
             <Icon name="upload" size={16} /> 上传自定义封面
           </Button>
@@ -719,7 +753,13 @@ export default function Detail() {
         </div>
       </Sheet>
 
-      <StillsViewer zone={zone} entries={stills} index={stillsIndex} onClose={() => setStillsIndex(null)} />
+      <StillsViewer
+        zone={zone}
+        entries={stills}
+        index={stillsIndex}
+        onClose={() => setStillsIndex(null)}
+        title={item.title}
+      />
 
       <Confirm
         open={confirmDelete}

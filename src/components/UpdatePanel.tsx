@@ -1,9 +1,18 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
 import Icon from './Icon'
 import { Button } from './ui'
 import { toast } from './Toast'
 import { isAndroid, downloadApkAndInstall, onDownloadProgress } from '../lib/native'
+import {
+  LANZOU_ERR_APK_BLOCKED,
+  LANZOU_SHARE_PWD,
+  LANZOU_SHARE_URL,
+  lanzouDownloadHeaders,
+  lanzouErrorCode,
+  resolveLanzouDownload,
+  type LanzouApk
+} from '../lib/lanzou'
 import {
   APP_VERSION,
   DOWNLOAD_SOURCES,
@@ -16,6 +25,7 @@ import {
   type CheckResult,
   type DownloadSource
 } from '../lib/updater'
+import { useUpdateNotice } from '../store/updateNotice'
 
 export default function UpdatePanel() {
   const [result, setResult] = useState<CheckResult | null>(resultFromCache)
@@ -23,24 +33,47 @@ export default function UpdatePanel() {
   const [copied, setCopied] = useState<string | null>(null)
   const [showNotes, setShowNotes] = useState(false)
   const [dl, setDl] = useState<{ state: string; progress: number; message: string } | null>(null)
+  const dlRef = useRef(false)
+
+  // 蓝奏云检测结果由全局 store 持有：启动时已经检测过一次，这里直接复用
+  const lanzou = useUpdateNotice((s) => s.result)
+  const runLanzouCheck = useUpdateNotice((s) => s.check)
 
   // 订阅应用内下载进度
-  useEffect(() => onDownloadProgress((e) => setDl(e)), [])
+  useEffect(
+    () =>
+      onDownloadProgress((e) => {
+        if (dlRef.current) setDl(e)
+      }),
+    []
+  )
 
-  const run = useCallback(async (silent: boolean) => {
-    if (checking) return
-    setChecking(true)
-    const res = await checkUpdate()
-    setResult(res)
-    setChecking(false)
-    if (!silent) {
-      if (res.kind === 'available') toast(`发现新版本 v${res.info.version}`, 'good')
-      else if (res.kind === 'latest') toast('已经是最新版本', 'good')
-      else toast(`检查失败：${res.message}`, 'bad')
-    }
-  }, [checking])
+  const run = useCallback(
+    async (silent: boolean) => {
+      if (checking) return
+      setChecking(true)
+      const [gh, lz] = await Promise.all([checkUpdate(), runLanzouCheck(true)])
+      setResult(gh)
+      setChecking(false)
+      if (silent) return
+      if (lz.kind === 'available') {
+        toast(`发现新版本${lz.apk.version ? ` v${lz.apk.version}` : ''}`, 'good')
+      } else if (gh.kind === 'available') {
+        toast(`发现新版本 v${gh.info.version}`, 'good')
+      } else if (gh.kind === 'latest' && (lz.kind === 'latest' || lz.kind === 'empty')) {
+        toast('已经是最新版本', 'good')
+      } else if (gh.kind === 'latest' && lz.kind === 'error') {
+        toast(`已是最新版本（蓝奏云目录暂时解析不到：${lz.message}）`)
+      } else if (lz.kind === 'latest' || lz.kind === 'empty') {
+        toast(gh.kind === 'error' ? '蓝奏云已是最新版本（GitHub 暂时连不上）' : '已经是最新版本')
+      } else {
+        toast(`检查失败：${gh.kind === 'error' ? gh.message : lz.kind === 'error' ? lz.message : '网络不可用'}`, 'bad')
+      }
+    },
+    [checking, runLanzouCheck]
+  )
 
-  // 进入设置页时静默检查一次，12 小时内不重复
+  // 进入设置页时静默检查一次，12 小时内不重复（蓝奏云启动时已检查过）
   useEffect(() => {
     if (shouldAutoCheck()) void run(true)
   }, [run])
@@ -56,15 +89,19 @@ export default function UpdatePanel() {
     }
   }
 
-  const info = result?.kind === 'available' ? result.info : null
+  const ghInfo = result?.kind === 'available' ? result.info : null
+  const lanzouApk: LanzouApk | null = lanzou?.kind === 'available' ? lanzou.apk : null
   const lastAt = result ? new Date(result.checkedAt) : null
 
   // 安卓下，GitHub 渠道改用「App 内下载并自动安装」
-  const handleInAppDownload = async () => {
-    if (!info?.apk) return
+  const handleGithubDownload = async () => {
+    if (!ghInfo?.apk) return
+    dlRef.current = true
     try {
-      await downloadApkAndInstall(info.apk.url, `影匣 v${info.version}`)
+      setDl({ state: 'downloading', progress: 0, message: '已加入系统下载队列' })
+      await downloadApkAndInstall(ghInfo.apk.url, `影匣 v${ghInfo.version}`)
     } catch (e) {
+      dlRef.current = false
       setDl({
         state: 'error',
         progress: 0,
@@ -72,6 +109,53 @@ export default function UpdatePanel() {
       })
     }
   }
+
+  // 蓝奏云：先解析直链，再交给系统下载器（带同款 UA，否则直链会 403）
+  const handleLanzouDownload = async (apk: LanzouApk) => {
+    dlRef.current = true
+    try {
+      setDl({ state: 'downloading', progress: 0, message: '正在解析蓝奏云下载直链…' })
+      const url = await resolveLanzouDownload(apk)
+      await downloadApkAndInstall(
+        url,
+        apk.version ? `影匣 v${apk.version} 更新` : '影匣 更新',
+        lanzouDownloadHeaders()
+      )
+    } catch (e) {
+      // 蓝奏云免费账号不能分享 APK：自动改用 GitHub Releases 的应用内下载
+      if (lanzouErrorCode(e) === LANZOU_ERR_APK_BLOCKED && isAndroid) {
+        setDl({ state: 'downloading', progress: 0, message: '蓝奏云限制分享 APK，正在改用 GitHub 下载…' })
+        const gh = await checkUpdate()
+        if (gh.kind === 'available' && gh.info.apk) {
+          setResult(gh)
+          try {
+            await downloadApkAndInstall(
+              gh.info.apk.url,
+              gh.info.version ? `影匣 v${gh.info.version} 更新` : '影匣 更新'
+            )
+            return
+          } catch (err) {
+            dlRef.current = false
+            setDl({
+              state: 'error',
+              progress: 0,
+              message: `GitHub 下载启动失败：${err instanceof Error ? err.message : String(err)}`
+            })
+            return
+          }
+        }
+      }
+      dlRef.current = false
+      setDl({
+        state: 'error',
+        progress: 0,
+        message: `下载失败：${e instanceof Error ? e.message : String(e)}`
+      })
+    }
+  }
+
+  const anyUpdate = Boolean(lanzouApk || ghInfo)
+  const bothFailed = !anyUpdate && result?.kind === 'error' && lanzou?.kind === 'error'
 
   return (
     <section
@@ -97,9 +181,12 @@ export default function UpdatePanel() {
             </div>
           )}
         </div>
+        <p className="mt-1 text-micro leading-relaxed text-ink-faint">
+          每次打开 App 会自动检测蓝奏云更新，有新版本时弹出提示；没有更新则不打扰。
+        </p>
 
-        {/* 有新版本 */}
-        {info && (
+        {/* 有新版本：优先显示蓝奏云（可在 App 内直接下载安装） */}
+        {lanzouApk && (
           <div className="animate-popIn mt-3 rounded-xl border border-reel/30 bg-reel-soft p-3.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -107,21 +194,53 @@ export default function UpdatePanel() {
                   NEW
                 </span>
                 <span className="text-title font-semibold tabular-nums text-ink">
-                  v{info.version}
+                  {lanzouApk.version ? `v${lanzouApk.version}` : '新版本'}
                 </span>
               </div>
-              {info.publishedAt && (
+              {lanzouApk.uploadTime && (
+                <span className="shrink-0 text-micro text-ink-faint">{lanzouApk.uploadTime}</span>
+              )}
+            </div>
+            <div className="mt-2 truncate text-body-sm font-medium text-ink">{lanzouApk.fileName}</div>
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-micro text-ink-faint">
+              <span className="rounded-full bg-paper-card px-2 py-0.5 font-medium text-reel-dark">
+                蓝奏云
+              </span>
+              {lanzouApk.size && <span>{lanzouApk.size}</span>}
+              {lanzouApk.version && <span>· 当前 v{APP_VERSION}</span>}
+            </div>
+            {isAndroid && (
+              <Button className="mt-3 w-full" onClick={() => void handleLanzouDownload(lanzouApk)}>
+                <Icon name="download" size={15} /> App 内下载并安装
+              </Button>
+            )}
+          </div>
+        )}
+
+        {/* GitHub 有新版本（蓝奏云没有时兜底显示） */}
+        {!lanzouApk && ghInfo && (
+          <div className="animate-popIn mt-3 rounded-xl border border-reel/30 bg-reel-soft p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="rounded-lg bg-reel px-2 py-0.5 text-micro font-semibold text-reel-on">
+                  NEW
+                </span>
+                <span className="text-title font-semibold tabular-nums text-ink">
+                  v{ghInfo.version}
+                </span>
+              </div>
+              {ghInfo.publishedAt && (
                 <span className="shrink-0 text-micro text-ink-faint">
-                  {formatDate(info.publishedAt)}
+                  {formatDate(ghInfo.publishedAt)}
                 </span>
               )}
             </div>
 
-            {info.name && info.name !== `v${info.version}` && (
-              <div className="mt-1.5 text-body-sm font-medium text-ink">{info.name}</div>
+            {ghInfo.name && ghInfo.name !== `v${ghInfo.version}` && (
+              <div className="mt-1.5 text-body-sm font-medium text-ink">{ghInfo.name}</div>
             )}
 
-            {info.notes && (
+            {ghInfo.notes && (
               <div className="mt-1">
                 <button
                   onClick={() => setShowNotes((v) => !v)}
@@ -139,31 +258,49 @@ export default function UpdatePanel() {
                 </button>
                 {showNotes && (
                   <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-paper-card p-3 font-sans text-caption leading-relaxed text-ink-soft">
-                    {info.notes}
+                    {ghInfo.notes}
                   </pre>
                 )}
               </div>
             )}
 
-            {info.apk && (
+            {ghInfo.apk && (
               <div className="mt-2 text-micro text-ink-faint">
-                {info.apk.name} · {formatSize(info.apk.size)}
+                {ghInfo.apk.name} · {formatSize(ghInfo.apk.size)}
               </div>
             )}
           </div>
         )}
 
         {/* 状态提示 */}
-        {result?.kind === 'latest' && (
+        {!anyUpdate && result?.kind === 'latest' && (
           <div className="mt-3 flex items-center gap-2 rounded-xl bg-paper-sunken px-3 py-2.5 text-caption text-moss">
             <Icon name="check" size={14} />
             已是最新版本，无需更新。
           </div>
         )}
-        {result?.kind === 'error' && (
+        {!anyUpdate && !bothFailed && result?.kind === 'error' && lanzou?.kind !== 'empty' && (
           <p className="mt-3 rounded-xl bg-paper-sunken px-3 py-2.5 text-caption leading-relaxed text-ink-faint">
-            检查失败（{result.message}）。GitHub 在国内可能连不上，可以直接用下面的网盘下载最新版。
+            检查失败（{result.message}）。可直接用下面的网盘或蓝奏云下载最新版。
           </p>
+        )}
+        {bothFailed && (
+          <p className="mt-3 rounded-xl bg-paper-sunken px-3 py-2.5 text-caption leading-relaxed text-ink-faint">
+            检查失败：网络不可用，或更新目录暂时无法访问。可直接用下面的渠道手动下载。
+          </p>
+        )}
+        {!anyUpdate && lanzou?.kind === 'error' && (
+          <div className="mt-3 rounded-xl bg-paper-sunken px-3 py-2.5 text-caption leading-relaxed text-ink-soft">
+            蓝奏云目录暂时解析不到（{lanzou.message}）。可以
+            <button
+              type="button"
+              onClick={() => window.open(LANZOU_SHARE_URL, '_blank', 'noopener,noreferrer')}
+              className="pressable mx-1 inline-flex min-h-touch items-center font-medium text-reel-dark underline"
+            >
+              打开蓝奏云页面
+            </button>
+            手动下载（提取码 {LANZOU_SHARE_PWD}），App 会在下次启动时自动重试。
+          </div>
         )}
 
         {/* 应用内下载进度 */}
@@ -199,13 +336,19 @@ export default function UpdatePanel() {
               onCopy={(text) => void copy(text, s.id)}
               onOpen={() => window.open(s.url, '_blank', 'noopener,noreferrer')}
               primary={
-                isAndroid && s.id === 'github' && info?.apk
+                isAndroid && s.id === 'lanzou' && lanzouApk
                   ? {
                       label: 'App 内下载安装',
-                      hint: '将通过系统后台下载，完成后自动弹出安装；若未自动弹出，可在通知栏点击「影匣 更新已就绪」。',
-                      onClick: () => void handleInAppDownload()
+                      hint: '将解析蓝奏云直链后通过系统后台下载，完成后自动弹出安装；若未自动弹出，可在通知栏点击「影匣 更新已就绪」。',
+                      onClick: () => void handleLanzouDownload(lanzouApk)
                     }
-                  : undefined
+                  : isAndroid && s.id === 'github' && ghInfo?.apk
+                    ? {
+                        label: 'App 内下载安装',
+                        hint: '将通过系统后台下载，完成后自动弹出安装；若未自动弹出，可在通知栏点击「影匣 更新已就绪」。',
+                        onClick: () => void handleGithubDownload()
+                      }
+                    : undefined
               }
             />
           ))}

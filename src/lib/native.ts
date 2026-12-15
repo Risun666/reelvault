@@ -52,7 +52,8 @@ export interface DownloadEvent {
 interface ReelVaultPlugin {
   setSecure(opts: { enabled: boolean }): Promise<void>
   setTaskLabel(opts: { label: string }): Promise<void>
-  downloadApk(opts: { url: string; title: string }): Promise<void>
+  downloadApk(opts: { url: string; title: string; headers?: Record<string, string> }): Promise<void>
+  saveImage(opts: { base64: string; fileName: string; mime: string }): Promise<{ uri?: string }>
   addListener(
     event: 'downloadProgress',
     cb: (e: DownloadEvent) => void
@@ -81,13 +82,26 @@ export async function setPrivacyTaskLabel(label: string): Promise<void> {
   }
 }
 
-/** 应用内下载 APK 并自动安装；非安卓时退化为浏览器下载 */
-export async function downloadApkAndInstall(url: string, title: string): Promise<void> {
+/**
+ * 应用内下载 APK 并自动安装；非安卓时退化为浏览器下载。
+ * headers 用于蓝奏云等需要特定 UA 的直链（系统下载器默认 UA 会 403）。
+ */
+export async function downloadApkAndInstall(
+  url: string,
+  title: string,
+  headers?: Record<string, string>
+): Promise<void> {
   if (!isAndroid) {
     window.open(url, '_blank', 'noopener,noreferrer')
     return
   }
-  await ReelVault.downloadApk({ url, title })
+  await ReelVault.downloadApk({ url, title, headers })
+}
+
+/** 把图片写入系统相册（Android 10+ 的 Pictures/影匣，无需存储权限） */
+export async function saveImageToAlbum(base64: string, fileName: string, mime: string): Promise<void> {
+  if (!isAndroid) throw new Error('仅安卓支持保存到相册')
+  await ReelVault.saveImage({ base64, fileName, mime })
 }
 
 /** 订阅下载进度；返回取消订阅函数 */

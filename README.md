@@ -3,19 +3,20 @@
 只收藏，不播放。记录你看过的每一部电影与剧集，带一个完全隐蔽的隐私保险箱。
 
 **仓库**：https://github.com/Risun666/reelvault
-**APK 下载**（三选一，均为同一版本）：
+**APK 下载**（四选一，均为同一版本）：
 
 | 渠道 | 地址 | 提取码 |
 | --- | --- | --- |
+| 蓝奏云（推荐，App 内直装） | https://xybaiyang.lanzout.com/b0xxtpmve | `a69h` |
 | GitHub Releases | https://github.com/Risun666/reelvault/releases/latest | — |
 | 百度网盘 | https://pan.baidu.com/s/1JUK0rsdoY91RbHobr2JLlQ?pwd=4wjf | `4wjf` |
 | 夸克网盘 | https://pan.quark.cn/s/36d68dbdb221 | — |
 
-`app-release.apk` 约 2.9MB，安装时允许「未知来源」即可。App 内「设置 → 检查更新」也能直接跳这三个渠道。
+`app-release.apk` 约 2.9MB，安装时允许「未知来源」即可。App 内「设置 → 检查更新」也能直接打开这些渠道；检测到新版本时会解析蓝奏云直链在 App 内下载并安装。
 
 - 前端：React 18 + TypeScript + Vite + Tailwind
 - 数据：IndexedDB（本地优先），**不联网、不上传**，数据只在本机
-- 更新：内置检查更新，对比 GitHub Releases 版本号
+- 更新：启动时自动检测蓝奏云更新目录（有新版本才弹窗提示），也可手动对比 GitHub Releases 版本号
 - 移动端：PWA（可添加到主屏幕）+ Capacitor 打包 Android APK
 
 ## 主要模块
@@ -28,6 +29,8 @@
 | 片单合集 | 豆瓣式自定义片单，支持排序与自定义封面 |
 | 发现 | TMDB 搜索、本周热门、高分榜、个人年度排行 |
 | 统计 | 年度小结、状态分布、评分分布、类型偏好 |
+| 备份 | 导出/导入 JSON（封面可内嵌、隐私区可加密）；14 天未备份或新增 20 部时首页提醒；导入后可一键撤销 |
+| 图片保存 | 详情页可保存封面，剧照可点按查看大图后保存，也可长按缩略图直接保存到手机相册 |
 
 ## 隐私区的隔离边界
 
@@ -178,6 +181,7 @@ cd android && ./gradlew assembleDebug
 ### 常用命令
 
 ```bash
+npm test                  # 纯函数回归测试（蓝奏云解析、备份提醒、文件名等）
 npx cap sync android      # 前端产物 + 插件同步进原生工程
 npx cap open android      # 用 Android Studio 打开
 npx cap copy android      # 只拷贝前端产物
@@ -230,7 +234,11 @@ Android 只有同时满足下面三点，才允许直接覆盖安装（不用先
 
 - **保险箱 PIN** 依赖 WebCrypto，必须在安全上下文（`https://` 或 `localhost`）下运行。Capacitor 默认以 `https://localhost` 提供服务，APK 内可正常使用。
 - **后台自动退出**：App 进入后台时，若隐私保险箱处于解锁状态会立即上锁并清空内存；同时给窗口加 `FLAG_SECURE`，多任务快照留白，后台任务栏标题显示为「影匣 · 隐私模式」，外界看不到保险箱内的任何内容。
-- **检查更新**会访问 `api.github.com`（连不上时自动试公开镜像）。安卓下 GitHub 渠道改为「App 内下载并自动安装」：通过系统下载管理器后台下载 APK，下载完成后自动弹出安装（也可在通知栏点击「影匣 更新已就绪」）；若全部不通，界面仍会列出三个下载渠道，可直接手动前往。
+- **检查更新**：每次启动 App 会静默解析蓝奏云更新目录（`xybaiyang.lanzout.com/b0xxtpmve`，提取码 `a69h`），目录里的 APK 文件名需带版本号（如 `影匣-v1.6.2-release.apk`，或改名为 `.apk.zip` 规避蓝奏云免费账号限制），检测到比当前版本新时弹出更新提示，点「立即更新」会在 App 内解析直链并通过系统下载管理器后台下载，下载完成后自动弹出安装（也可在通知栏点击「影匣 更新已就绪」）；没有更新则什么都不显示。手动「检查更新」还会对比 GitHub Releases（连不上时自动试公开镜像）。若全部不通，界面仍会列出全部下载渠道，可直接手动前往。
+
+> **蓝奏云免费账号限制**：蓝奏云已禁止免费账号分享 `.apk` 文件（文件页会提示「非会员不支持分享 apk 文件」），与提取码/密码无关，取消密码也无法解决。两种做法：
+> 1. **改用 GitHub Releases**：把 `vX.Y.Z` tag 推到仓库，CI 会自动构建签名包并发布 Release，App 检测到后可直接在应用内下载安装；蓝奏云解析失败时 App 会自动改走 GitHub。
+> 2. **继续用蓝奏云**：把安装包重命名为 `影匣-vX.Y.Z-release.apk.zip`（或 `.apk.zip`）再上传，App 一样能识别并下载安装（下载后保存为 `reelvault-update.apk`，无需手动解压）；注意旧版本 App（≤ v1.6.1）不识别 `.zip`，需手动装一次新版。
 - 手机上需允许「未知来源」才能安装本 APK（安卓 8+ 首次安装会引导开启「安装未知应用」）。配置了固定签名密钥后新旧版本可直接覆盖安装，详见上文「签名与覆盖安装」。
 
 ## 设计系统

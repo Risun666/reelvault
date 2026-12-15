@@ -1,14 +1,22 @@
 /**
  * 应用更新检查
  *
- * 数据源：GitHub Releases API。国内访问不畅时会在几个公开镜像之间自动降级。
- * 下载渠道固定为三个：GitHub、百度网盘、夸克网盘。
+ * 数据源一：GitHub Releases API（国内访问不畅时会在几个公开镜像之间自动降级）。
+ * 数据源二：蓝奏云更新目录（见 lib/lanzou.ts），App 内解析直链后直接下载安装。
+ * 下载渠道：GitHub、蓝奏云、百度网盘、夸克网盘。
  *
  * 注意：APK 里 WebView 一样能发 fetch，所以手机端也能检查更新。
  */
 
+import { compareVersion } from './version'
+import { LANZOU_SHARE_PWD, LANZOU_SHARE_URL } from './lanzou'
+
+export { compareVersion }
+
 /** 当前应用版本，改这里 + android/app/build.gradle 的 versionName */
-export const APP_VERSION = '1.5.0'
+export const APP_VERSION = '1.6.2'
+/** 当前版本的构建日期（YYYY-MM-DD）：蓝奏云文件名里没有版本号时按上传时间兜底判断 */
+export const APP_BUILT_AT = '2026-12-15'
 
 export const REPO_OWNER = 'Risun666'
 export const REPO_NAME = 'reelvault'
@@ -30,6 +38,14 @@ export interface DownloadSource {
 }
 
 export const DOWNLOAD_SOURCES: DownloadSource[] = [
+  {
+    id: 'lanzou',
+    name: '蓝奏云',
+    desc: '国内直连，App 内解析直链下载安装，不跳浏览器',
+    url: LANZOU_SHARE_URL,
+    code: LANZOU_SHARE_PWD,
+    dot: 'bg-clay'
+  },
   {
     id: 'github',
     name: 'GitHub Releases',
@@ -145,30 +161,7 @@ async function fetchLatestRelease(): Promise<ReleasePayload> {
   })
 }
 
-/** 比较语义化版本：a > b 返回正数 */
-export function compareVersion(a: string, b: string): number {
-  const pa = normalize(a)
-  const pb = normalize(b)
-  const len = Math.max(pa.length, pb.length)
-  for (let i = 0; i < len; i += 1) {
-    const x = pa[i] ?? 0
-    const y = pb[i] ?? 0
-    if (x !== y) return x - y
-  }
-  return 0
-}
-
-function normalize(v: string): number[] {
-  return v
-    .trim()
-    .replace(/^v/i, '')
-    .split(/[.\-+]/)
-    .map((part) => {
-      const n = Number.parseInt(part, 10)
-      return Number.isFinite(n) ? n : 0
-    })
-}
-
+/** 比较语义化版本由 lib/version.ts 提供（蓝奏云解析也要用），这里转导出保持原有引用 */
 function pickApk(assets: ReleasePayload['assets']): UpdateAsset | undefined {
   if (!assets?.length) return undefined
   const apks = assets.filter((a) => a.name?.toLowerCase().endsWith('.apk'))

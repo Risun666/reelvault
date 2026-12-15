@@ -10,7 +10,9 @@ import { initTheme } from './store/theme'
 import { autoTune } from './lib/tmdb'
 import { backfillPosters } from './lib/posterWarm'
 import { isAndroid, setPrivacyTaskLabel, setVaultSecure } from './lib/native'
+import { useUpdateNotice } from './store/updateNotice'
 import ToastHost from './components/Toast'
+import UpdatePrompt from './components/UpdatePrompt'
 import BottomNav from './components/BottomNav'
 import Home from './pages/Home'
 import Discover from './pages/Discover'
@@ -40,6 +42,14 @@ export default function App() {
         ? window.requestIdleCallback
         : (fn: () => void) => window.setTimeout(fn, 1600)
     idle(() => void backfillPosters('library'))
+  }, [])
+
+  // 每次打开 App 静默检测一次蓝奏云更新；没有新版本就什么都不显示，有新版本才弹提示
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void useUpdateNotice.getState().check(true)
+    }, 1200)
+    return () => window.clearTimeout(timer)
   }, [])
 
   // 启动时挑一次最快的接口节点与可用的图片域名（最多每天一次）
@@ -146,6 +156,7 @@ function Shell({ children }: { children: React.ReactNode }) {
       <main className="flex-1">{children}</main>
       {showNav && <BottomNav />}
       <ToastHost />
+      <UpdatePrompt />
     </div>
   )
 }
